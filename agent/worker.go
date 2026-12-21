@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sort"
@@ -272,10 +273,25 @@ func workerArtifactSpec(runDir string) string {
 func ensureRunDir(base string, taskID, intentID int64) string {
 	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10))
 	if intentID > 0 {
-		dir = filepath.Join(dir, "i"+strconv.FormatInt(intentID, 10))
+		dir = filepath.Join(dir, intentDirName(taskID, intentID))
 	}
 	_ = os.MkdirAll(dir, 0o755)
 	return dir
+}
+
+// intentDirName names a worker's per-intent run dir. It deliberately avoids the
+// old "i<intentID>" form: that exact token (letter i + digits) was ARTEX's own
+// task-ID fingerprint, and it leaked verbatim into target-side artifacts (folders
+// the agent created, filenames quoted in commands, account/sign-up names) whenever
+// a name was derived from the run dir — the published `(^|[/\\s"])i\d{3,}[\_/\\@]`
+// IOC. The replacement is a deterministic FNV-1a hex token (alphabet 0-9a-f, so it
+// can never contain the letter i followed by digits) with no raw ID, matching no
+// `i\d{3,}` and exposing no intent number. Deterministic so resume maps to the same
+// dir. Pair with the intercept rules that catch the IOC in outbound tool_input.
+func intentDirName(taskID, intentID int64) string {
+	h := fnv.New32a()
+	_, _ = fmt.Fprintf(h, "%d:%d", taskID, intentID)
+	return fmt.Sprintf("run-%08x", h.Sum32())
 }
 
 // cmdOutDir is the SDK large-tool-output spill dir under an agent's run dir.
@@ -427,7 +443,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		defer sbMgr.Release(sbTarget)
 		ctx = sandbox.WithTarget(ctx, sbTarget)
 		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
-		base = wrapSandboxFileTools(base, hostRoot, fmt.Sprintf("i%d", intent.ID))
+		base = wrapSandboxFileTools(base, hostRoot, intentDirName(taskID, intent.ID))
 		displayRunDir = sandbox.HostToContainerPath(hostRoot, runDir)
 	}
 	// The run-wide intent is not the current tool action. Do not forward it or
