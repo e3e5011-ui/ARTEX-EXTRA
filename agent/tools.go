@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -1205,7 +1206,14 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向，不是固定类型——用 summary 一句话自由描述要探索/验证/利用什么。\n"+
 		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。",
 		obj(map[string]any{
-			"intents":       map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"intents": map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object", "properties": map[string]any{
+				"summary":       str("一句话描述这个探索方向：做什么+为什么（必填）"),
+				"asset_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "目标资产 id 数组（list_assets 的资产 id）"},
+				"parent_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "已确认 fact/finding 节点 id 数组；顶层新方向留空"},
+				"priority":      intp("优先级 0-10，默认5"),
+				"expected_gain": str("【规划者必填】预期收益"),
+				"basis":         str("【规划者必填,除非给了 parent_ids】依据"),
+			}, "required": []any{"summary"}}},
 			"summary":       str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
 			"asset_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
 			"parent_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
@@ -1218,7 +1226,51 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				Intents    []intentItem `json:"intents"`
 				intentItem              // 单条模式：顶层 summary/asset_ids/parent_ids/priority
 			}
-			_ = json.Unmarshal(in, &a)
+			// 先抓原始键名:报错时回显实际收到哪些键,模型不用靠猜。
+			var rawTop map[string]json.RawMessage
+			_ = json.Unmarshal(in, &rawTop)
+			topKeys := make([]string, 0, len(rawTop))
+			for k := range rawTop {
+				topKeys = append(topKeys, k)
+			}
+			sort.Strings(topKeys)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf(fmt.Sprintf("参数解析失败: %v。实际收到键: %v。正确形式二选一: {\"intents\":[{\"summary\":\"...\",\"expected_gain\":\"...\",\"basis\":\"...\"}]} 或扁平 {\"summary\":\"...\",\"expected_gain\":\"...\",\"basis\":\"...\"}", err, topKeys)), nil
+			}
+			// 别名归一:title/description/intent→summary, gain→expected_gain, reason→basis。
+			alias := func(m map[string]json.RawMessage, dst *intentItem) {
+				get := func(k string) string {
+					var v string
+					if raw, ok := m[k]; ok {
+						_ = json.Unmarshal(raw, &v)
+					}
+					return v
+				}
+				if dst.Summary == "" {
+					for _, k := range []string{"title", "description", "intent", "text", "name"} {
+						if v := get(k); v != "" {
+							dst.Summary = v
+							break
+						}
+					}
+				}
+				if dst.ExpectedGain == "" {
+					dst.ExpectedGain = get("gain")
+				}
+				if dst.Basis == "" {
+					dst.Basis = get("reason")
+				}
+			}
+			alias(rawTop, &a.intentItem)
+			var rawItems []map[string]json.RawMessage
+			if raw, ok := rawTop["intents"]; ok {
+				_ = json.Unmarshal(raw, &rawItems)
+			}
+			for i := range a.Intents {
+				if i < len(rawItems) {
+					alias(rawItems[i], &a.Intents[i])
+				}
+			}
 			batch := len(a.Intents) > 0
 			items := a.Intents
 			if !batch {
@@ -1231,7 +1283,15 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			for i, it := range items {
 				id, err := t.addOneIntent(it)
 				if err != nil {
-					errs[strconv.Itoa(i)] = err.Error()
+					keys := topKeys
+					if batch && i < len(rawItems) {
+						keys = make([]string, 0, len(rawItems[i]))
+						for k := range rawItems[i] {
+							keys = append(keys, k)
+						}
+						sort.Strings(keys)
+					}
+					errs[strconv.Itoa(i)] = fmt.Sprintf("%s（实际收到键: %v；可用键: summary/asset_ids/parent_ids/priority/expected_gain/basis）", err.Error(), keys)
 					continue
 				}
 				ids[i] = id
