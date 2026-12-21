@@ -1,0 +1,81 @@
+{
+  "format_version": 1,
+  "notes": [
+    {
+      "technique_id": "T1574.001",
+      "title": "PhantomCtx — Activation Context 劫持",
+      "mechanism_summary": "PhantomCtx 滥用 Windows Activation Context 中的 DLL redirection，使 Loader 经 IAT 或不带绝对路径的 LoadLibrary 解析 DLL 时转向受控路径。README 将 SxS manifest redirection 列为其所述解析顺序的第 3 步。原 Activation Context 是进程创建时映射的 section view；该方法解除原视图，再把修改后上下文的只读 section view 映射到原地址，保留 PEB.ActivationContextData 指针。上下文可由目标本身提供，也可读取另一进程中带有效 DLL redirection 段的上下文后在本地修改。",
+      "edr_evasion": "作者针对 Eclipse 的远程内存写入告警提出替代做法：通过 NtUnmapViewOfSection 和同地址 section view 替换上下文，避免改写 PEB.ActivationContextData，因此不需要 NtAllocateVirtualMemory、NtWriteVirtualMemory；构造上下文也不使用 CreateActCtxW。需要借用上下文时使用 NtReadVirtualMemory 读取另一进程。README 声称这样避开相关远程写入规则；这是作者的机制解释与实验自述，不证明对所有 EDR、版本或规则有效。",
+      "modes": [
+        {
+          "name": "recon",
+          "summary": "解析待启动或已运行目标的 Activation Context，查看 DLL redirection 段与现有条目，供后续选择修改本地上下文或借用另一上下文。",
+          "recommended": false
+        },
+        {
+          "name": "spawn",
+          "summary": "创建挂起的目标进程，依上下文情况选择 steal-context、add-entry 或 patch-entry，替换上下文后恢复执行。README 将此模式列为推荐且测试较充分的路径。",
+          "recommended": true
+        },
+        {
+          "name": "runtime",
+          "summary": "替换已运行进程的上下文，同样区分借用、增加与修改条目。效果依赖后续何时加载哪个 DLL，以及该次 LoadLibrary 未指定绝对路径，作者说明时机较难预测。",
+          "recommended": false
+        }
+      ],
+      "prerequisites": "目标需经 IAT 或不带绝对路径的 LoadLibrary 解析相关 DLL。签名可执行文件是作者的 OPSEC 建议，不是必需条件，也不表示其具有某个 CVE。add-entry/patch-entry 针对已有有效 DLL redirection 段的上下文；缺少该段时作者采用另一进程的有效上下文。runtime 还需足够的进程查询、内存读取与内存操作权限，并能遇到后续相关 DLL 加载。",
+      "example": "README 以签名程序 mpnotify.exe 导入 ADVAPI32.dll 为例，描述把该 DLL 的解析转向代理 DLL，并通过导出转发维持对原 DLL 的调用，以降低功能异常。作者报告 Windows 11、Elastic Cloud XDR 全规则 Prevent 配置下该次示例没有告警。本记录仅说明示例与作者声称的结果；未收录代理源码、载荷、编译方法或执行命令。",
+      "limitations": "本记录仅根据本地 README 整理方法文本，未编译或运行 PhantomCtx，未独立复现 Windows 或 EDR 效果。README 的第 3 步属于其提供的 Loader 顺序说明，不能据此断言所有 Windows 加载场景的完整顺序。runtime 存在加载时机与路径限制；作者关于读取其他进程无检测风险及全面绕过的表述也没有在本片验证。博客、截图和先行研究只保留引用，未把它们当作独立核验。",
+      "mapping_evidence": "README 首段把此方法称为传统 DLL Hijacking & Sideloading 的现代替代，并直接链接 MITRE T1574.001。本片据此将方法笔记关联到已有 T1574.001；这不是一个 CVE，也不表示 MITRE 已单独收录或验证 PhantomCtx。先行工作为 README 引用的 Kudaes/Eclipse。",
+      "sources": [
+        {
+          "file": "README.md",
+          "bytes": 31212,
+          "sha256": "e8b37462868418e6e1f158ee3cfb02c1d6cc55419a06259ad7b6ab83c5b1c3e9",
+          "urls": [
+            "https://learn.microsoft.com/en-us/windows/win32/sbscs/activation-contexts",
+            "https://attack.mitre.org/techniques/T1574/001/",
+            "https://rexmax.dev/posts/phantomctx-new-approach-to-activation-context-hijacking-for-edr-evasion/",
+            "https://github.com/Kudaes/Eclipse",
+            "https://itm4n.github.io/dll-proxying/"
+          ]
+        }
+      ],
+      "field_evidence": {
+        "mechanism_summary": [
+          {"source": "README.md", "section": "PhantomCtx", "line_start": 3, "line_end": 5},
+          {"source": "README.md", "section": "Internal Mechanism", "line_start": 44, "line_end": 78}
+        ],
+        "edr_evasion": [
+          {"source": "README.md", "section": "A New Method for Activation Context Hijacking Focused on EDR Evasion", "line_start": 66, "line_end": 78}
+        ],
+        "modes": [
+          {"source": "README.md", "section": "Recon", "line_start": 133, "line_end": 161},
+          {"source": "README.md", "section": "Spawn (recommended)", "line_start": 192, "line_end": 244},
+          {"source": "README.md", "section": "Runtime", "line_start": 347, "line_end": 398}
+        ],
+        "prerequisites": [
+          {"source": "README.md", "section": "PhantomCtx", "line_start": 3, "line_end": 24},
+          {"source": "README.md", "section": "Spawn (recommended)", "line_start": 232, "line_end": 244},
+          {"source": "README.md", "section": "Spawn (recommended)", "line_start": 285, "line_end": 288},
+          {"source": "README.md", "section": "Runtime", "line_start": 349, "line_end": 351},
+          {"source": "README.md", "section": "Runtime", "line_start": 387, "line_end": 396}
+        ],
+        "example": [
+          {"source": "README.md", "section": "Example: Activation Context Hijacking + DLL Proxying 'mpnotify.exe'", "line_start": 486, "line_end": 502},
+          {"source": "README.md", "section": "Example: Activation Context Hijacking + DLL Proxying 'mpnotify.exe'", "line_start": 631, "line_end": 639}
+        ],
+        "limitations": [
+          {"source": "README.md", "section": "Internal Mechanism", "line_start": 48, "line_end": 58},
+          {"source": "README.md", "section": "A New Method for Activation Context Hijacking Focused on EDR Evasion", "line_start": 68, "line_end": 78},
+          {"source": "README.md", "section": "Runtime", "line_start": 349, "line_end": 351},
+          {"source": "README.md", "section": "Runtime", "line_start": 396, "line_end": 398}
+        ],
+        "mapping_evidence": [
+          {"source": "README.md", "section": "PhantomCtx", "line_start": 3, "line_end": 5},
+          {"source": "README.md", "section": "Internal Mechanism", "line_start": 60, "line_end": 64}
+        ]
+      }
+    }
+  ]
+}

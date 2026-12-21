@@ -1,0 +1,79 @@
+[
+  {
+    "name": "cowrie-default-ssh",
+    "product": "Cowrie",
+    "source": "Cowrie official default configuration and SSH factory fallback: https://github.com/cowrie/cowrie/blob/main/src/cowrie/data/etc/cowrie.cfg.dist ; https://github.com/cowrie/cowrie/blob/main/src/cowrie/ssh/factory.py",
+    "confidence": 0.99,
+    "match": {"banner_substr": "OpenSSH_6.0p1 Debian-4+deb7u2"}
+  },
+  {
+    "name": "opencanary-default-ssh",
+    "product": "OpenCanary",
+    "source": "OpenCanary official default configuration, ssh.version: https://github.com/thinkst/opencanary/blob/master/opencanary/data/settings.json",
+    "confidence": 0.95,
+    "match": {"banner_substr": "OpenSSH_5.1p1 Debian-4"}
+  },
+  {
+    "name": "opencanary-default-http",
+    "product": "OpenCanary",
+    "source": "OpenCanary official default configuration, http.banner: https://github.com/thinkst/opencanary/blob/master/opencanary/data/settings.json",
+    "confidence": 0.85,
+    "match": {"banner_substr": "Apache/2.2.22 (Ubuntu)"}
+  },
+  {
+    "name": "opencanary-default-mysql",
+    "product": "OpenCanary",
+    "source": "OpenCanary official default configuration, mysql.banner: https://github.com/thinkst/opencanary/blob/master/opencanary/data/settings.json",
+    "confidence": 0.85,
+    "match": {"banner_substr": "5.5.43-0ubuntu0.14.04.1"}
+  },
+  {
+    "name": "dionaea-default-certificate",
+    "product": "Dionaea",
+    "source": "Dionaea official TLS certificate generation, subject organization: https://github.com/DinoTools/dionaea/blob/master/src/ssl.c",
+    "confidence": 0.95,
+    "match": {"cert_subject_substr": "Nepenthes Development Team"}
+  },
+  {
+    "name": "hfish-8080-x-js",
+    "product": "HFish",
+    "source": "360 Quake 蜜罐测绘：HFish HTTP 8080 页面 x.js 静态资源特征；公开测绘平台 https://quake.360.net/ (historical fingerprint, version dependent)",
+    "confidence": 0.85,
+    "match": {"port": 8080, "http_body_substr": "x.js"}
+  },
+  {
+    "name": "glastopf-blog-comments",
+    "product": "Glastopf",
+    "source": "Glastopf official default HTML template, comments_title block: https://github.com/mushorg/glastopf/blob/master/glastopf/modules/handlers/emulators/data/templates/base.html",
+    "confidence": 0.85,
+    "match": {"http_body_substr": "<h2>Blog Comments</h2>"}
+  },
+  {
+    "name": "opencanary-default-ftp",
+    "product": "OpenCanary",
+    "source": "OpenCanary official default configuration, ftp.banner = FTP server ready: https://github.com/thinkst/opencanary/blob/master/opencanary/data/settings.json (shared by real FTP servers; default configuration indicator only)",
+    "confidence": 0.85,
+    "match": {"port": 21, "banner_substr": "FTP server ready"}
+  },
+  {
+    "name": "dionaea-memcache-fixed-rusage",
+    "product": "Dionaea",
+    "source": "Dionaea official memcache CFG_STAT_VARS fixes rusage_user = 0.55 and rusage_system = 0.253; Float.__str__ emits six decimal places and _handle_stats emits consecutive CRLF-terminated STAT lines: https://github.com/DinoTools/dionaea/blob/master/modules/python/dionaea/memcache/var.py ; https://github.com/DinoTools/dionaea/blob/master/modules/python/dionaea/memcache/__init__.py",
+    "confidence": 0.85,
+    "match": {"port": 11211, "banner_substr": "STAT rusage_user 0.550000\r\nSTAT rusage_system 0.253000\r\n"}
+  },
+  {
+    "name": "conpot-s7-default-copyright",
+    "product": "Conpot",
+    "source": "Conpot official default databus Copyright = Original Siemens Equipment; s7comm component identification maps copyright to that key and request_ssl_28 packs it as a 26-byte string: https://github.com/mushorg/conpot/blob/main/conpot/templates/default/template.toml ; https://github.com/mushorg/conpot/blob/main/conpot/templates/default/s7comm.toml ; https://github.com/mushorg/conpot/blob/main/conpot/protocols/s7comm/s7.py (response bytes must be preserved in Banner; default ports vary by release)",
+    "confidence": 0.85,
+    "match": {"banner_substr": "Original Siemens Equipment"}
+  },
+  {
+    "name": "conpot-enip-default-product",
+    "product": "Conpot",
+    "source": "Conpot official default ENIP device_info ProductName = 1756-L61/B LOGIX5561, port = 44818; identity_from_config passes the product name to the CIP identity used by ListIdentity: https://github.com/mushorg/conpot/blob/main/conpot/templates/default/enip.toml ; https://github.com/mushorg/conpot/blob/main/conpot/protocols/enip/enip_protocol.py (shared with real PLCs; default configuration indicator only)",
+    "confidence": 0.85,
+    "match": {"port": 44818, "banner_substr": "1756-L61/B LOGIX5561"}
+  }
+]

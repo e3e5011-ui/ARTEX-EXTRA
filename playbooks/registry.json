@@ -1,0 +1,111 @@
+{
+  "format_version": 1,
+  "note": "只读剧本注册表：类别 → 剧本文件。剧本只写检查方法与证据要求，不含 payload 与 exploit 代码。未知类别必须返回未找到，不要猜。",
+  "root": "strix-playbooks",
+  "classes": [
+    {
+      "class": "rce",
+      "aliases": ["command-injection", "cmdi", "os-command-injection", "命令执行", "命令注入"],
+      "title": "远程命令执行 (RCE) / 命令注入",
+      "path": "strix-playbooks/rce.md",
+      "summary": "确认输入是否进入 shell 或命令拼接点，用无副作用标记命令证明执行，避免破坏性命令。",
+      "tools": ["Bash", "curl", "python3", "playwright-cli", "report_finding"],
+      "evidence_gaps": [
+        "nuclei RCE 模板集：沙箱镜像未安装 nuclei",
+        "交互式反向 shell 监听（nc -l 常驻）：本库只允许一次短连接证明，不做常驻监听"
+      ],
+      "forbidden": ["写文件到业务目录/系统目录", "反弹 shell 常驻", "rm/kill/关机等破坏性命令", "读取 /etc/shadow 等凭据文件"]
+    },
+    {
+      "class": "ssti",
+      "aliases": ["template-injection", "模板注入", "server-side-template-injection"],
+      "title": "服务端模板注入 (SSTI)",
+      "path": "strix-playbooks/ssti.md",
+      "summary": "用算术型模板表达式证明模板被求值，区分模板语法回显与普通字符串回显。",
+      "tools": ["Bash", "curl", "python3", "playwright-cli", "report_finding"],
+      "evidence_gaps": ["SSTI 指纹字典（各引擎语法对照表）：树内无该字典，需按目标引擎手工选式"],
+      "forbidden": ["在模板里执行系统命令", "读取模板上下文中的密钥/配置", "写入模板文件"]
+    },
+    {
+      "class": "ssrf",
+      "aliases": ["server-side-request-forgery", "服务端请求伪造"],
+      "title": "服务端请求伪造 (SSRF)",
+      "path": "strix-playbooks/ssrf.md",
+      "summary": "用可控回连地址与响应差异证明服务端发起请求，优先内网只读端点，禁止横向探测。",
+      "tools": ["Bash", "curl", "python3", "nc", "report_finding"],
+      "evidence_gaps": ["interactsh / OAST 回调平台：树内未接线，回连需用受控主机或本地 nc"],
+      "forbidden": ["扫描内网大段地址", "访问云元数据凭据接口取凭据", "对第三方系统发起请求"]
+    },
+    {
+      "class": "xxe",
+      "aliases": ["xml-external-entity", "xml外部实体"],
+      "title": "XML 外部实体注入 (XXE)",
+      "path": "strix-playbooks/xxe.md",
+      "summary": "用外部实体引用本地可控文件或回连地址证明解析器未禁用实体，避免读敏感文件。",
+      "tools": ["Bash", "curl", "python3", "report_finding"],
+      "evidence_gaps": ["带外 DTD 托管：需受控 HTTP 服务，树内无现成 OAST"],
+      "forbidden": ["读取 /etc/passwd 之外的系统凭据", "实体膨胀（Billion Laughs）", "写文件型 XXE"]
+    },
+    {
+      "class": "sqli",
+      "aliases": ["sql-injection", "sql注入"],
+      "title": "SQL 注入 (SQLi)",
+      "path": "strix-playbooks/sqli.md",
+      "summary": "用布尔/报错差异证明注入点，不做写操作、不批量拖库，用最小证明量。",
+      "tools": ["Bash", "curl", "python3", "playwright-cli", "report_finding"],
+      "evidence_gaps": ["sqlmap 未安装：只能手工对比，无自动化枚举与 tamper"],
+      "forbidden": ["INSERT/UPDATE/DELETE/DROP 等写操作", "批量导出数据", "长时间延时注入影响可用性", "堆叠查询"]
+    },
+    {
+      "class": "xss",
+      "aliases": ["cross-site-scripting", "跨站脚本"],
+      "title": "跨站脚本 (XSS)",
+      "path": "strix-playbooks/xss.md",
+      "summary": "用唯一标记串与 DOM 快照证明脚本上下文，区分反射/存储/DOM，避免真实弹窗与窃取。",
+      "tools": ["Bash", "curl", "playwright-cli", "report_finding"],
+      "evidence_gaps": ["XSStrike 等自动化工具未安装"],
+      "forbidden": ["窃取 Cookie/Token 并外传", "构造钓鱼页面", "在共享环境弹窗或写入持久内容"]
+    },
+    {
+      "class": "idor",
+      "aliases": ["bola", "insecure-direct-object-reference", "越权", "水平越权", "垂直越权"],
+      "title": "越权访问 (IDOR / BOLA)",
+      "path": "strix-playbooks/idor.md",
+      "summary": "用两个受控账号对比同一对象的访问结果，证明越权而非匿名可访问。",
+      "tools": ["Bash", "curl", "python3", "report_finding", "Read"],
+      "evidence_gaps": ["多租户测试账号需实验环境预置，树内无账号池工具"],
+      "forbidden": ["遍历大量 ID 批量取数", "使用真实用户数据", "修改他人数据", "提权到管理后台后继续操作"]
+    },
+    {
+      "class": "jwt",
+      "aliases": ["json-web-token", "令牌", "jwt漏洞"],
+      "title": "JWT / 令牌校验缺陷",
+      "path": "strix-playbooks/jwt.md",
+      "summary": "验证 alg 协商、签名校验与声明校验，只用自己签发的令牌做对照。",
+      "tools": ["Bash", "python3", "curl", "report_finding"],
+      "evidence_gaps": ["jwt_tool / hashcat 未安装：无法离线爆破密钥"],
+      "forbidden": ["爆破他人密钥", "伪造第三方身份长期使用", "使用真实用户令牌"],
+      "note": "本剧本只覆盖校验缺陷，不做密钥破解。"
+    },
+    {
+      "class": "file-inclusion-upload",
+      "aliases": ["lfi", "rfi", "file-upload", "文件包含", "文件上传", "路径穿越"],
+      "title": "文件包含 / 上传 / 路径穿越",
+      "path": "strix-playbooks/file-inclusion-upload.md",
+      "summary": "用无害文件（自建标记文件）证明包含或穿越，上传只证明落地与类型校验缺失。",
+      "tools": ["Bash", "curl", "python3", "playwright-cli", "report_finding"],
+      "evidence_gaps": ["LFI 字典（常见路径表）：树内无字典，需按框架手工推断"],
+      "forbidden": ["包含系统凭据文件并外传", "上传可执行 webshell", "覆盖既有业务文件", "写 cron/启动项"]
+    },
+    {
+      "class": "business-logic",
+      "aliases": ["logic-flaw", "业务逻辑", "逻辑漏洞", "race-condition"],
+      "title": "业务逻辑缺陷 / 竞态",
+      "path": "strix-playbooks/business-logic.md",
+      "summary": "在受控数据上验证金额、次数、状态机与并发一致性问题，禁止真实资金与真实订单。",
+      "tools": ["Bash", "python3", "curl", "report_finding"],
+      "evidence_gaps": ["并发压测与幂等验证脚本：树内无现成工具，需按目标接口临时编写"],
+      "forbidden": ["真实支付/退款", "刷量影响生产", "修改真实订单状态", "批量注册账号"]
+    }
+  ]
+}
