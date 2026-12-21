@@ -1,0 +1,49 @@
+{
+  "key": "hash_lookup",
+  "description": "Instant offline lookup of unsalted MD5 / NTLM / SHA1 hashes against a precomputed wordlist->plaintext SQLite DB (rainbow-table replacement). Give one or more hex digests; returns cracked plaintexts. Read-only; never cracks salted/slow hashes (use hashcat for those). On a hit, register the credential so it feeds the reuse/spray/lateral chain.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "hash": {
+        "type": "string",
+        "description": "A single hex digest (32=MD5/NTLM, 40=SHA1). user:hash and LM:NT forms are accepted; the last field is used."
+      },
+      "hashes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Multiple hex digests to look up in one call."
+      },
+      "algo": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "md5",
+          "ntlm",
+          "sha1"
+        ],
+        "default": "auto",
+        "description": "Which algorithm the digest is. 'auto' picks by length (32->try md5 then ntlm, 40->sha1)."
+      },
+      "db": {
+        "type": "string",
+        "description": "Path to the SQLite lookup DB. Defaults to $ARTEX_HASHDB or /opt/hashdb/hashes.sqlite."
+      }
+    }
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys, sqlite3, binascii\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        data = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        data = {}\n    if not isinstance(data, dict):\n        data = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"):\n            data.setdefault(k[5:].lower(), v)\n    return data\n\ndef out(text, limit=120000):\n    text = str(text)\n    if len(text) > limit:\n        text = text[:limit] + \"\\n...[truncated]...\"\n    print(text)\n\nDEFAULT_DB = os.environ.get(\"ARTEX_HASHDB\", \"/opt/hashdb/hashes.sqlite\")\nHEXLEN = {32: [\"md5\", \"ntlm\"], 40: [\"sha1\"]}\n\ndata = params()\ndb = (data.get(\"db\") or DEFAULT_DB)\nalgo = (data.get(\"algo\") or \"auto\").strip().lower()\nraw_hashes = data.get(\"hashes\") or data.get(\"hash\") or \"\"\nif isinstance(raw_hashes, str):\n    items = [h for h in raw_hashes.replace(\",\", \"\\n\").split(\"\\n\")]\nelif isinstance(raw_hashes, list):\n    items = [str(h) for h in raw_hashes]\nelse:\n    items = []\nitems = [h.strip().lower() for h in items if h and h.strip()]\nif not items:\n    out(\"ERROR: provide one or more hashes (hex) via 'hash' or 'hashes'\")\n    sys.exit(0)\nif not os.path.isfile(db):\n    out(\"ERROR: hash DB not found: %s\\nGenerate it with arsenal/hashkit/wordlist_to_hashdb.py\" % db)\n    sys.exit(0)\n\ntry:\n    con = sqlite3.connect(\"file:%s?mode=ro\" % db, uri=True)\nexcept Exception as ex:\n    out(\"ERROR: cannot open DB read-only: %s\" % ex)\n    sys.exit(0)\n\nhave = []\ntry:\n    row = con.execute(\"SELECT v FROM meta WHERE k='algos'\").fetchone()\n    have = (row[0].split(\",\") if row else [])\nexcept Exception:\n    have = []\n\nresults, hits = [], 0\nfor h in items:\n    # Strip common prefixes (e.g. user:hash or NTLM LM:NT split)\n    cand = h.split(\":\")[-1]\n    try:\n        blob = binascii.unhexlify(cand)\n    except Exception:\n        results.append((h, None, \"not-hex\"))\n        continue\n    if algo == \"auto\":\n        try_algos = HEXLEN.get(len(cand), [])\n        try_algos = [a for a in try_algos if not have or a in have] or try_algos\n    else:\n        try_algos = [algo]\n    found = None\n    for a in try_algos:\n        r = con.execute(\"SELECT plain FROM lookups WHERE algo=? AND hash=?\", (a, blob)).fetchone()\n        if r:\n            found = (a, r[0]); break\n    if found:\n        hits += 1\n        results.append((h, found[1], found[0]))\n    else:\n        results.append((h, None, \"miss(%s)\" % \"/\".join(try_algos) if try_algos else \"unknown-length\"))\n\ncon.close()\nlines = [\"hash_lookup: %d/%d cracked (db=%s, algos=%s)\" % (hits, len(items), db, \",\".join(have) or \"?\")]\nfor h, plain, note in results:\n    if plain is not None:\n        lines.append(\"CRACKED [%s] %s = %s\" % (note, h, plain))\n    else:\n        lines.append(\"miss    %s (%s)\" % (h, note))\nif hits:\n    lines.append(\"\")\n    lines.append(\"Next: register each cracked credential (record_fact + credential store) so it\")\n    lines.append(\"feeds the reuse / spray / lateral chain; a lone crack is not the value.\")\nout(\"\\n\".join(lines))\n",
+    "timeout_ms": 30000
+  }
+}

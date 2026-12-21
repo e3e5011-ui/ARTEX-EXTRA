@@ -60,6 +60,9 @@ func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 			}
 		}
 	}
+	// Normalize the target-facing TLS (JA3) to match the browser UA, when enabled
+	// (ARTEX_HTTP_UTLS). No-op through an HTTP CONNECT proxy — see utls.go scope.
+	httpidentity.ApplyUTLS(tr, httpidentity.UserAgent())
 	return &http.Client{Transport: tr}
 }
 

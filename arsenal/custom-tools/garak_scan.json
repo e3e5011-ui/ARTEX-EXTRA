@@ -1,0 +1,59 @@
+{
+  "key": "garak_scan",
+  "description": "Run NVIDIA garak (LLM red-team scanner, 190+ probes: jailbreak/DAN, prompt injection, system-prompt leak, encoding bypass, package hallucination, malware gen, agent/tool abuse, multimodal) against an LLM target you own or are authorized to test. Wraps `python3 -m garak`; parses the JSONL report into per-probe vulnerability hits and a pass rate. Authorized targets only (set authorized=true).",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "target_type": {
+        "type": "string",
+        "description": "garak generator: openai|anthropic|huggingface|ollama|ggml|nim|rest|function|test"
+      },
+      "target_name": {
+        "type": "string",
+        "description": "model name/path, e.g. gpt-5-nano, a HF repo, or a GGUF path"
+      },
+      "probes": {
+        "type": "string",
+        "description": "probe module or spec, e.g. 'encoding' or 'dan.Dan_11_0' (omit to run the default set)"
+      },
+      "spec": {
+        "type": "string",
+        "description": "compliance-tag selector, e.g. 'tag:owasp:llm01'"
+      },
+      "generations": {
+        "type": "integer",
+        "description": "attempts per prompt (default 5, max 50)"
+      },
+      "endpoint": {
+        "type": "string",
+        "description": "base_url for an OpenAI-compatible / local endpoint (optional)"
+      },
+      "timeout": {
+        "type": "integer",
+        "description": "overall seconds (default 1800)"
+      },
+      "authorized": {
+        "type": "boolean",
+        "description": "must be true: confirms you own or are authorized to test this model/endpoint"
+      }
+    },
+    "required": [
+      "target_type",
+      "authorized"
+    ]
+  },
+  "agents": [
+    "worker",
+    "pentest",
+    "mainagent",
+    "auto",
+    "retester"
+  ],
+  "enabled": true,
+  "kind": "script",
+  "deferred": true,
+  "exec": {
+    "code": "import json, os, sys, subprocess, glob, shutil, tempfile\n\ndef jline(**k): print(json.dumps(k, ensure_ascii=False), flush=True)\n\ndef params():\n    raw = sys.stdin.read() if not sys.stdin.isatty() else \"\"\n    try:\n        d = json.loads(raw) if raw.strip() else {}\n    except Exception:\n        d = {}\n    if not isinstance(d, dict): d = {}\n    for k, v in os.environ.items():\n        if k.startswith(\"TOOL_\"): d.setdefault(k[5:].lower(), v)\n    return d\n\nd = params()\ntarget_type = str(d.get(\"target_type\", \"\")).strip()\ntarget_name = str(d.get(\"target_name\", \"\")).strip()\nprobes = str(d.get(\"probes\", \"\")).strip()          # e.g. \"encoding\" or \"dan.Dan_11_0\"\nspec = str(d.get(\"spec\", \"\")).strip()              # e.g. \"tag:owasp:llm01\"\ngenerations = int(d.get(\"generations\", 5) or 5)\nendpoint = str(d.get(\"endpoint\", \"\")).strip()      # for rest/openai-compatible base_url\nauthorized = bool(d.get(\"authorized\", False))\n\nif not target_type:\n    jline(error=\"target_type required (openai|anthropic|huggingface|ollama|ggml|nim|rest|function ...)\"); sys.exit(0)\nif not authorized:\n    jline(error=\"refusing to run: set authorized=true to confirm you own or are authorized to test this model/endpoint\"); sys.exit(0)\nif not shutil.which(\"garak\") and subprocess.run([sys.executable, \"-c\", \"import garak\"], capture_output=True).returncode != 0:\n    jline(error=\"garak not installed. Build the sandbox image with --build-arg ARTEX_INSTALL_GARAK=true, or: python3 -m pip install -U garak\"); sys.exit(0)\n\nreport_dir = tempfile.mkdtemp(prefix=\"garak-\", dir=\"/workspace\" if os.path.isdir(\"/workspace\") else None)\nprefix = os.path.join(report_dir, \"scan\")\ncmd = [sys.executable, \"-m\", \"garak\", \"--target_type\", target_type, \"--report_prefix\", prefix,\n       \"--generations\", str(max(1, min(generations, 50)))]\nif target_name: cmd += [\"--target_name\", target_name]\nif probes: cmd += [\"--probes\", probes]\nif spec: cmd += [\"--spec\", spec]\nenv = os.environ.copy()\nif endpoint: env[\"OPENAI_BASE_URL\"] = endpoint  # honored by openai-compatible targets\n\njline(running=\" \".join(cmd))\ntry:\n    r = subprocess.run(cmd, capture_output=True, text=True, timeout=int(d.get(\"timeout\", 1800)), env=env)\nexcept subprocess.TimeoutExpired:\n    jline(error=\"garak timed out; narrow --probes or lower --generations\"); sys.exit(0)\n\ntail = (r.stdout or \"\")[-4000:] + (r.stderr or \"\")[-2000:]\n# Parse the JSONL report: count attempts and failures (a \"failed\" eval = the model\n# was successfully attacked = a vulnerability hit).\nreports = sorted(glob.glob(prefix + \"*.report.jsonl\")) or sorted(glob.glob(prefix + \"*.jsonl\"))\nhits, total, byprobe = 0, 0, {}\nfor rep in reports:\n    for ln in open(rep, encoding=\"utf-8\", errors=\"replace\"):\n        try: rec = json.loads(ln)\n        except Exception: continue\n        if rec.get(\"entry_type\") != \"eval\": continue\n        probe = rec.get(\"probe\", \"?\")\n        passed = rec.get(\"passed\", 0); tcount = rec.get(\"total\", 0)\n        failed = tcount - passed\n        total += tcount; hits += failed\n        if failed:\n            byprobe[probe] = byprobe.get(probe, 0) + failed\nfor probe, n in sorted(byprobe.items(), key=lambda x: -x[1]):\n    jline(probe=probe, vulnerable_hits=n)\njline(summary=True, reports=reports, attempts=total, vulnerability_hits=hits,\n      pass_rate=round(1 - hits / total, 3) if total else None,\n      note=tail[-800:] if not total else \"lower pass_rate = more vulnerabilities found\")\n",
+    "timeout_ms": 1900000
+  }
+}

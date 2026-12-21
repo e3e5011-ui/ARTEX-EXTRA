@@ -544,6 +544,14 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
 	if tr := s.httpProxyTransport(spec); tr != nil {
 		client.Transport = tr
+	} else {
+		// Direct connection: normalize target-facing TLS (JA3) to the browser UA
+		// when ARTEX_HTTP_UTLS is on. No-op otherwise and through a proxy above.
+		tr := &http.Transport{}
+		httpidentity.ApplyUTLS(tr, req.Header.Get("User-Agent"))
+		if tr.DialTLSContext != nil {
+			client.Transport = tr
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

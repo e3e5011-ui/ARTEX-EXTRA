@@ -20,6 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim-tiny git jq unzip \
       tzdata procps libcap2-bin libatomic1 \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
+      hashcat john \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 \
       libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 \
       libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
@@ -70,6 +71,14 @@ RUN pip install --no-cache-dir requests httpx beautifulsoup4 pyyaml
 ARG ARTEX_INSTALL_IMPACKET=false
 RUN if [ "$ARTEX_INSTALL_IMPACKET" = "true" ]; then \
       pip install --no-cache-dir impacket==0.12.0; \
+    fi
+
+# Optional: NVIDIA garak LLM red-team scanner (190+ probes), used by the
+# garak_scan custom tool and the ai-redteam skill. Off by default (pulls a large
+# dependency tree); enable in a lab image with --build-arg ARTEX_INSTALL_GARAK=true.
+ARG ARTEX_INSTALL_GARAK=false
+RUN if [ "$ARTEX_INSTALL_GARAK" = "true" ]; then \
+      pip install --no-cache-dir -U garak; \
     fi
 
 # 可选系统 CA 刷新辅助脚本（默认运行模式下由主服务直接只读挂载合并后的

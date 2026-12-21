@@ -43,6 +43,7 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
 	tools = append(tools, s.vulndbTools()...)   // 只读离线漏洞知识库(懒加载；库缺失时工具自身降级)
+	tools = append(tools, s.scriptLibTools()...) // 脚本复用库(第四层；懒加载,库缺失时工具自身降级)
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] 加载失败: %v", err)
@@ -705,6 +706,13 @@ func (s *Server) seedOrchestrationTools() {
 	for _, t := range s.vulndbTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, vulnAgents)
+	}
+	// 脚本复用库工具:worker 要先搜库再写脚本,所以 worker 必须在默认绑定里,连同做侦察/
+	// 分析判断的 agent 一起。首插入即带绑定,新 key 无需迁移。
+	scriptAgents, _ := json.Marshal([]string{"worker", "pentest", "mainagent", "auto", "planner"})
+	for _, t := range s.scriptLibTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, scriptAgents)
 	}
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()

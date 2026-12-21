@@ -67,6 +67,11 @@ type Server struct {
 	localKBStore *localVulnStore
 	localKBErr   error
 
+	// 脚本复用库(agent 打靶脚本的可检索复用库,见 scriptlib.go),懒打开。
+	scriptLibOnce  sync.Once
+	scriptLibStore *scriptLibStore
+	scriptLibErr   error
+
 	// mcpStoreOverride replaces the PostgreSQL-backed MCP server store in tests.
 	mcpStoreOverride mcpStore
 	// mcpCreateMu serializes MCP task creation so a token's quota check and the
