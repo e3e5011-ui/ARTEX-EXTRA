@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -66,13 +68,21 @@ func (e *Engine) maybeWatcherAudit(ctx context.Context, t *Task) {
 	if trigger == "" {
 		return
 	}
+	e.runWatcherAudit(ctx, t, trigger, finished, declID)
+}
+
+// runWatcherAudit 单飞启动一轮审计;已有审计在跑返回 false。
+func (e *Engine) runWatcherAudit(ctx context.Context, t *Task, trigger string, finished int, declID int64) bool {
+	if e.watcherResolve == nil {
+		return false
+	}
 	if _, loaded := e.watcherRunning.LoadOrStore(t.ID, true); loaded {
-		return // 单飞:上一轮审计还没结束
+		return false // 单飞:上一轮审计还没结束
 	}
 	watcher := e.watcherResolve(t)
 	if watcher == nil {
 		e.watcherRunning.Delete(t.ID)
-		return
+		return false
 	}
 	go func() {
 		defer e.watcherRunning.Delete(t.ID)
@@ -88,7 +98,34 @@ func (e *Engine) maybeWatcherAudit(ctx context.Context, t *Task) {
 			return
 		}
 		log.Printf("[watcher] task %s 裁决 %s: %s", t.ID, verdict, summary)
-		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
+		e.emitActivity(t, db.Activity{Worker: "watcher", Kind: "text",
 			Summary: "第三方审计裁决 " + summary})
 	}()
+	return true
+}
+
+// watcherChat 人在 watcher 会话里提问 → 手动触发一轮审计,问题作为审计重点。
+// 提问先落活动流(worker=watcher),审计过程与裁决同会话可见。
+func (s *Server) watcherChat(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	msg := strings.TrimSpace(body.Message)
+	if msg == "" {
+		msg = "做一次全局方向审计:目标逼近度、边际收益、覆盖盲区、重复浪费。"
+	}
+	finished, _ := t.Store.CountFinishedIntents()
+	trigger := "人手动提问:「" + msg + "」请针对这个问题做全局审计,结论引证据,最后 submit_verdict 裁决。"
+	if !s.engine.runWatcherAudit(s.ctx, t, trigger, finished, 0) {
+		writeErr(w, 409, "watcher 正在审计中,等本轮裁决出来再问")
+		return
+	}
+	s.engine.emitActivity(t, db.Activity{Worker: "watcher", Kind: "user", Summary: msg, Detail: msg})
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
