@@ -59,10 +59,11 @@ func reg(t *testing.T) *ExecRegistry {
 func TestEmbeddedExecRegistryShipsThreeReconPlaybooks(t *testing.T) {
 	r := reg(t)
 	classes := r.ExecClasses()
-	if len(classes) != 3 {
-		t.Fatalf("剧本数 = %d, 期望 3: %+v", len(classes), classes)
+	if len(classes) != 5 {
+		t.Fatalf("剧本数 = %d, 期望 5: %+v", len(classes), classes)
 	}
-	want := map[string]bool{"frontend-asset-audit": true, "path-config-disclosure": true, "cve-fingerprint-match": true}
+	want := map[string]bool{"frontend-asset-audit": true, "path-config-disclosure": true, "cve-fingerprint-match": true,
+		"auth-idor-probe": true, "origin-ip-discovery": true}
 	for _, pb := range classes {
 		if !want[pb.Class] {
 			t.Errorf("未预期的剧本类别 %s", pb.Class)

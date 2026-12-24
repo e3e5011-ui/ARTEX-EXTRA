@@ -11,13 +11,135 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/url"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/playbooks/execplaybook"
 )
+
+// HybridWebAsset 是播种派生要用到的一条 web 资产的最小视图：它的 id 与 http(s) URL。
+type HybridWebAsset struct {
+	ID  int64
+	URL string
+}
+
+// HybridSeedMarker 是逐任务 opt-in 混合播种的备注标记。任务 Remark 里含它即视为已选入。
+const HybridSeedMarker = "[hybrid-seed]"
+
+// HybridSeedEnvVar 是进程级 opt-in 开关(= "1" 时所有任务默认启用模板播种)。默认不设 =
+// 全局关闭，只有带 HybridSeedMarker 的任务才播种。
+const HybridSeedEnvVar = "ARTEX_HYBRID_SEED"
+
+// hybridSeedOptIn 判断一个任务是否选入了模板播种。两条等价开关(满足其一即选入)：
+//  1. 进程级：环境变量 ARTEX_HYBRID_SEED=1 —— 给整机/整环境打开(便于灰度与压测)。
+//  2. 逐任务：任务 Remark 含标记 "[hybrid-seed]" —— 只给个别任务打开。
+//
+// 两者默认都不成立，所以 DefaultHybridSeed 对既有任务一律返回 ok=false，调度路径逐字不变。
+func hybridSeedOptIn(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv(HybridSeedEnvVar)) == "1" {
+		return true
+	}
+	return strings.Contains(t.Remark, HybridSeedMarker)
+}
+
+// DefaultHybridSeed 是接到 SetHybridSeed 的默认实现：为选入的任务派生要播种的目标 URL
+// 与根 web 资产 id。未选入(见 hybridSeedOptIn)时返回 ok=false —— 不播种，行为与本补丁
+// 之前完全一致。选入后从任务的 scope root_domain / http(s) 资产里派生，绝不自造协议：
+// 优先用资产已有的 http(s) URL，没有 web 资产时才退用 scope 根域按 https 约定(与
+// agent.baseURLFor/normalizeBase 同一约定)兜底。
+func (e *Engine) DefaultHybridSeed(t *Task) (string, []int64, bool) {
+	if !hybridSeedOptIn(t) {
+		return "", nil, false // inert：未选入 = 不播种
+	}
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return "", nil, false
+	}
+	if e.seedTarget == nil {
+		return "", nil, false
+	}
+	roots, assets := e.seedTarget(taskID)
+	return deriveHybridSeedTarget(roots, assets)
+}
+
+// deriveHybridSeedTarget 是 DefaultHybridSeed 的纯函数核心(无 DB，便于单测)：
+// baseURL 取第一个带 http(s) 协议的 web 资产 URL；assetIDs 取与该 URL 同主机的全部 web
+// 资产(即"根 web 资产")。没有 web 资产时，用第一个 scope 根域按 https 兜底，assetIDs 为空。
+// 无法派生出任何目标则返回 ok=false(不播种)。
+func deriveHybridSeedTarget(roots []string, assets []HybridWebAsset) (string, []int64, bool) {
+	base := ""
+	for _, a := range assets {
+		if hasHTTPScheme(a.URL) {
+			base = a.URL
+			break
+		}
+	}
+	var ids []int64
+	if base != "" {
+		baseHost := hostOf(base)
+		for _, a := range assets {
+			if hasHTTPScheme(a.URL) && hostOf(a.URL) == baseHost && a.ID > 0 {
+				ids = append(ids, a.ID)
+			}
+		}
+	} else {
+		for _, r := range roots {
+			if d := strings.TrimSpace(r); d != "" {
+				base = "https://" + d // 与 agent.normalizeBase 同一 https 约定，而非自造任意协议
+				break
+			}
+		}
+	}
+	if base == "" {
+		return "", nil, false
+	}
+	return base, ids, true
+}
+
+// readSeedTargetFromAssets 是生产用的播种源：从 Manager 资产库读任务的 scope 根域与
+// http(s) service 资产。Manager/资产库缺席时返回空，DefaultHybridSeed 据此不播种。
+func (e *Engine) readSeedTargetFromAssets(taskID int64) ([]string, []HybridWebAsset) {
+	if e.m == nil || e.m.assets == nil {
+		return nil, nil
+	}
+	var roots []string
+	if rows, err := e.m.assets.ListTaskScope(taskID); err == nil {
+		for _, r := range rows {
+			if (r.Kind == "root_domain" || r.Kind == "subdomain") && strings.TrimSpace(r.Domain) != "" {
+				roots = append(roots, r.Domain)
+			}
+		}
+	}
+	var assets []HybridWebAsset
+	if svcs, err := e.m.assets.QueryByTask(taskID, "service", 50, 0); err == nil {
+		for _, a := range svcs {
+			if hasHTTPScheme(a.URL) {
+				assets = append(assets, HybridWebAsset{ID: a.ID, URL: a.URL})
+			}
+		}
+	}
+	return roots, assets
+}
+
+func hasHTTPScheme(u string) bool {
+	u = strings.ToLower(strings.TrimSpace(u))
+	return strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")
+}
+
+func hostOf(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Host
+	}
+	return ""
+}
 
 // HybridSeed 是模板规划者的任务级接线：返回这个任务要播种的目标与资产。
 // ok=false 表示该任务不播种(默认)，于是行为与本补丁之前完全一致。

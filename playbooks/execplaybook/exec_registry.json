@@ -39,6 +39,34 @@
         { "name": "cve", "action": "cve_lookup", "needs": ["fp"], "optional": true, "with": { "limit": "6" } },
         { "name": "wrap", "action": "summarize", "needs": ["cve"] }
       ]
+    },
+    {
+      "class": "auth-idor-probe",
+      "title": "认证面 / IDOR / 频率限制 确定性侦察",
+      "summary": "抓首页与同源 JS 后，对已知认证/账号/钱包/管理端点做未授权 GET（判定本应鉴权却未授权即返回内容）、识别静态共享密钥头（X-Admin-Secret 式）、对带顺序 id 的端点做 IDOR 遍历、对敏感端点重复调用判频率限制缺失。对应 task 7 的 muse admin-secret 成链、/api/redeem 无限放大、/api/progress 越权与 extra/kiosk 账号钱包接口。每一项只写候选事实并置升级信号，是否可成链交 AI 裁决。",
+      "doc_class": "broken_authentication",
+      "params": ["base_url"],
+      "steps": [
+        { "name": "root", "action": "http_fetch", "with": { "base_url": "{{base_url}}" } },
+        { "name": "refs", "action": "extract_refs", "needs": ["root"], "with": { "base_url": "{{base_url}}" } },
+        { "name": "assets", "action": "fetch_refs", "needs": ["refs"], "with": { "limit": "16" } },
+        { "name": "auth", "action": "auth_probe", "needs": ["root", "assets"], "with": { "base_url": "{{base_url}}" } },
+        { "name": "idor", "action": "idor_probe", "needs": ["auth"], "optional": true, "with": { "base_url": "{{base_url}}", "ids": "1,2,3" } },
+        { "name": "ratelimit", "action": "rate_limit_probe", "needs": ["auth"], "optional": true, "with": { "base_url": "{{base_url}}", "endpoint": "/api/redeem", "count": "5" } },
+        { "name": "wrap", "action": "summarize", "needs": ["auth", "idor", "ratelimit"] }
+      ]
+    },
+    {
+      "class": "origin-ip-discovery",
+      "title": "Cloudflare 源站 IP 暴露确定性探测",
+      "summary": "检测目标是否经 Cloudflare 前置（CF-Ray/Server=cloudflare），再对候选源站 IP（由 RuleWorker 从任务 scope 的 ip 行注入）带原始 Host 头直连，比对响应与 CF 前置是否一致：一致且不含 CF 标志 = 源站暴露 = WAF/CDN 可绕过。对应 task 7 的『Cloudflare 源站 IP 暴露（8.213.213.41 带 Host 直连绕过 CF）』medium 发现。命中仅置信号，泄露价值/后续利用交 AI。",
+      "doc_class": "origin-server-exposure",
+      "params": ["base_url"],
+      "steps": [
+        { "name": "front", "action": "detect_fronting", "with": { "base_url": "{{base_url}}" } },
+        { "name": "origin", "action": "origin_probe", "needs": ["front"], "with": { "base_url": "{{base_url}}", "candidate_ips": "{{candidate_ips}}" } },
+        { "name": "wrap", "action": "summarize", "needs": ["origin"] }
+      ]
     }
   ]
 }

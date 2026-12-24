@@ -313,20 +313,35 @@ type Signals struct {
 	Confidence       float64  `json:"confidence"`
 	Fingerprints     []string `json:"fingerprints,omitempty"`
 	Notes            []string `json:"notes,omitempty"`
+
+	// 车道 2 新增信号（auth-idor-probe / origin-ip-discovery）。全部默认零值，
+	// 所以既有三张剧本的信号形状逐字不变；升级门按字段名(见 Map)读取它们。
+	UnauthSensitive  bool `json:"unauth_sensitive"`   // 本应鉴权的敏感端点未授权即返回内容
+	SharedSecret     bool `json:"shared_secret"`      // 静态共享密钥头(X-Admin-Secret 式)鉴权模式
+	IDORCandidate    bool `json:"idor_candidate"`     // 顺序/可猜 ID 产出不同的 200，疑似越权读取
+	RateLimitMissing bool `json:"rate_limit_missing"` // 重复调用同一敏感端点未见任何频率限制
+	CloudflareFront  bool `json:"cloudflare_front"`   // 目标经 Cloudflare 前置(CF-Ray/Server=cloudflare)
+	OriginExposed    bool `json:"origin_exposed"`     // 带 Host 头直连候选源站 IP 命中，CF/WAF 可绕过
 }
 
 // Map 把信号摊平成谓词表可以按名字取值的形式。
 func (s Signals) Map() map[string]any {
 	return map[string]any{
-		"unknown_banner":    s.UnknownBanner,
-		"cve_with_poc":      s.CVEWithPoC,
-		"auth_surface":      s.AuthSurface,
-		"injectable_sink":   s.InjectableSink,
-		"secrets_found":     s.SecretsFound,
-		"endpoints_found":   s.EndpointsFound,
-		"disclosure_hits":   s.DisclosureHits,
-		"conflicting_tools": s.ConflictingTools,
-		"confidence":        s.Confidence,
+		"unknown_banner":     s.UnknownBanner,
+		"cve_with_poc":       s.CVEWithPoC,
+		"auth_surface":       s.AuthSurface,
+		"injectable_sink":    s.InjectableSink,
+		"secrets_found":      s.SecretsFound,
+		"endpoints_found":    s.EndpointsFound,
+		"disclosure_hits":    s.DisclosureHits,
+		"conflicting_tools":  s.ConflictingTools,
+		"confidence":         s.Confidence,
+		"unauth_sensitive":   s.UnauthSensitive,
+		"shared_secret":      s.SharedSecret,
+		"idor_candidate":     s.IDORCandidate,
+		"rate_limit_missing": s.RateLimitMissing,
+		"cloudflare_front":   s.CloudflareFront,
+		"origin_exposed":     s.OriginExposed,
 	}
 }
 
@@ -388,6 +403,12 @@ var actions = map[string]ActionFunc{
 	"cve_lookup":   actionCVELookup,
 	"run_command":  actionRunCommand,
 	"summarize":    actionSummarize,
+	// 车道 2（auth-idor-probe / origin-ip-discovery）新增的确定性动作。
+	"auth_probe":       actionAuthProbe,
+	"idor_probe":       actionIDORProbe,
+	"rate_limit_probe": actionRateLimitProbe,
+	"detect_fronting":  actionDetectFronting,
+	"origin_probe":     actionOriginProbe,
 }
 
 // Actions 返回已登记的动作名(排序)，供文档与测试核对。

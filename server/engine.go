@@ -165,6 +165,10 @@ type Engine struct {
 	// 关闭，所以既有任务的调度路径逐字不变。见 server/engine_lane.go。
 	hybridSeed  HybridSeed
 	ruleResolve func(t *Task) *agent.RuleWorker
+	// seedTarget 读出一个任务要播种的主要 web 目标(scope root_domain / http(s) 资产)与
+	// 根 web 资产 id。默认在 NewEngine 里接到读 Manager 资产库的实现；测试可注入桩，
+	// 从而不依赖 Postgres 验证 DefaultHybridSeed 的派生逻辑。
+	seedTarget func(taskID int64) (roots []string, assets []HybridWebAsset)
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
@@ -442,6 +446,11 @@ func NewEngine(m *Manager) *Engine {
 	if m != nil {
 		m.SetWorkerConfigChangedCallback(e.ReconcileDefaultWorkers)
 	}
+	// 混合车道：接上默认的模板播种源(读资产库)与默认 HybridSeed。两者本身是 inert 的——
+	// DefaultHybridSeed 对未 opt-in 的任务返回 ok=false，行为与接线前逐字一致(见
+	// server/engine_lane.go 的 opt-in 说明)。
+	e.seedTarget = e.readSeedTargetFromAssets
+	e.SetHybridSeed(e.DefaultHybridSeed)
 	return e
 }
 

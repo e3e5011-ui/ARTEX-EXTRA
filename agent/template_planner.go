@@ -27,6 +27,11 @@ var SeedPlaybookClasses = []string{
 	"frontend-asset-audit",
 	"path-config-disclosure",
 	"cve-fingerprint-match",
+	// 车道 2：认证面/IDOR 与源站暴露同样是"谁都知道该做、且确定性"的侦察，排在侦察面与
+	// 泄露面之后(它们复用前两者补齐的端点与前置信息)。播种仍受引擎侧 opt-in 门控，
+	// 默认关闭，所以加进来不改变既有任务的默认行为。
+	"auth-idor-probe",
+	"origin-ip-discovery",
 }
 
 // SeedIntent 描述一条待播种的确定性意图。

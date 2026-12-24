@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -93,6 +94,10 @@ func ResolvePlaybookClass(reg *execplaybook.ExecRegistry, intent *db.Node) strin
 		{"frontend-asset-audit", []string{"前端资产", "app.js", "api 端点", "api端点", "frontend", "javascript", "dom sink"}},
 		{"path-config-disclosure", []string{"路径发现", "信息泄露", "配置错误", "source map", ".git", ".env", "robots", "cors", "disclosure", "path discovery"}},
 		{"cve-fingerprint-match", []string{"cve", "指纹", "fingerprint", "版本匹配"}},
+		// 车道 2：关键词刻意具体，避免把纯业务逻辑越权(应留 AI)误判进确定性车道——
+		// 单独的"越权"不触发，必须出现 idor/钱包/鉴权绕过/redeem/x-admin 这类确定性侦察标记。
+		{"auth-idor-probe", []string{"idor", "钱包", "wallet", "鉴权绕过", "认证绕过", "未授权接口", "未鉴权接口", "access control", "key-login", "redeem", "x-admin", "admin api", "admin 接口", "管理接口", "账号/钱包"}},
+		{"origin-ip-discovery", []string{"源站", "origin ip", "origin-server", "真实源站", "直连源站", "绕过 cf", "绕过 cloudflare", "cloudflare 源", "waf 绕过", "cdn 绕过", "源 ip"}},
 	} {
 		for _, w := range probe.words {
 			if strings.Contains(text, w) {
@@ -143,6 +148,69 @@ func baseURLFor(taskID int64, as *db.AssetStore, intent *db.Node) string {
 	return ""
 }
 
+// playbookWantsCandidateIPs 判断一张剧本是否有步骤声明了 candidate_ips 参数占位。
+func playbookWantsCandidateIPs(pb execplaybook.ExecPlaybook) bool {
+	for _, st := range pb.Steps {
+		if _, ok := st.With["candidate_ips"]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// scopeCandidateIPs 从任务 scope 的 ip 行(与意图锚定资产的 IP)收集候选源站 IP，去重成 CSV。
+// 只取单主机(/32、/128 或裸 IP)——不把一整个 CIDR 段展开暴力直连；上限 32 个够覆盖
+// task 7 那种"七八个候选源站 IP"的规模，又不至于把一次确定性执行撑爆预算。
+func scopeCandidateIPs(taskID int64, as *db.AssetStore, intent *db.Node) string {
+	if as == nil || taskID <= 0 {
+		return ""
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		ip := raw
+		if i := strings.IndexByte(ip, '/'); i >= 0 {
+			// 只接受单主机网段(/32、/128)，更宽的段跳过。
+			suffix := ip[i+1:]
+			ip = strings.TrimSpace(ip[:i])
+			if suffix != "" && suffix != "32" && suffix != "128" {
+				return
+			}
+		}
+		ip = strings.TrimSpace(ip)
+		if ip == "" || seen[ip] || net.ParseIP(ip) == nil {
+			return
+		}
+		seen[ip] = true
+		if len(out) < 32 {
+			out = append(out, ip)
+		}
+	}
+	if rows, err := as.ListTaskScope(taskID); err == nil {
+		for _, r := range rows {
+			if r.Kind == "ip" || r.Kind == "cidr" {
+				if r.Net != "" {
+					add(r.Net)
+				}
+				if r.Value != "" {
+					add(r.Value)
+				}
+			}
+		}
+	}
+	// 意图锚定资产里带的 IP 也是候选(例如前序已登记的源站 service/ip 资产)。
+	if ids := intentAssetIDs(intent); len(ids) > 0 {
+		if assets, err := as.GetByIDsInScope(taskID, ids); err == nil {
+			for _, a := range assets {
+				if a.IP != "" {
+					add(a.IP)
+				}
+			}
+		}
+	}
+	return strings.Join(out, ",")
+}
+
 // normalizeBase 给没有协议的目标补上 https://。
 func normalizeBase(target string) string {
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
@@ -187,10 +255,19 @@ func (rw *RuleWorker) Execute(ctx context.Context, name string, taskID int64, as
 		return run, nil
 	}
 
+	params := map[string]string{"base_url": base, "target": base}
+	// origin-ip-discovery 需要候选源站 IP：从任务 scope 的 ip 行注入(单元测试可用步骤 with
+	// 直接给)。只在剧本真的声明了 candidate_ips 占位时才查 scope，避免无谓的 DB 往返。
+	if as != nil && playbookWantsCandidateIPs(pb) {
+		if ips := scopeCandidateIPs(taskID, as, intent); ips != "" {
+			params["candidate_ips"] = ips
+		}
+	}
+
 	started := time.Now()
 	rw.emitStep(emit, intent.ID, name, "tool_use", pb.Class,
 		fmt.Sprintf("确定性剧本 %s 开始执行，目标 %s", pb.Class, base), "")
-	res, err := pb.Run(ctx, rw.env, map[string]string{"base_url": base, "target": base})
+	res, err := pb.Run(ctx, rw.env, params)
 	if err != nil {
 		run.Reason = harness.ReasonMaxTurns
 		run.Verdict = EscalationVerdict{Escalate: true, RuleID: "playbook-error", Reason: err.Error()}

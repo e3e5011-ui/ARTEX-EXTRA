@@ -22,6 +22,36 @@
       "reason": "发现疑似硬编码密钥/令牌：凭据能否实际使用、影响面多大需要 AI 接手(task 7 里 muse admin-secret 的成链正属此类)"
     },
     {
+      "id": "origin-ip-exposed",
+      "when": [{ "field": "origin_exposed", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "候选源站 IP 带 Host 头直连命中、可绕过 Cloudflare/WAF(task 7 的 8.213.213.41 源站暴露)：源站暴露面与后续利用需要 AI 判断"
+    },
+    {
+      "id": "shared-secret-header",
+      "when": [{ "field": "shared_secret", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "发现静态共享密钥头(X-Admin-Secret 式)鉴权模式(task 7 muse admin API)：密钥能否取得/成链、影响面需要 AI 接手"
+    },
+    {
+      "id": "unauth-sensitive-endpoint",
+      "when": [{ "field": "unauth_sensitive", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "本应鉴权的敏感端点未授权即返回内容(task 7 /kiosk/api/service-state、/api/progress)：泄露内容价值与越权影响需要判断"
+    },
+    {
+      "id": "idor-candidate",
+      "when": [{ "field": "idor_candidate", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "顺序/可猜 id 读到互异对象，疑似 IDOR/越权：是否真跨越权限边界需要 AI 裁定"
+    },
+    {
+      "id": "rate-limit-missing",
+      "when": [{ "field": "rate_limit_missing", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "敏感端点缺频率限制(task 7 /api/redeem 可无限放大)：能否被放大成实际业务影响需要判断"
+    },
+    {
       "id": "unknown-service-banner",
       "when": [{ "field": "unknown_banner", "op": "is_true" }],
       "verdict": "escalate",

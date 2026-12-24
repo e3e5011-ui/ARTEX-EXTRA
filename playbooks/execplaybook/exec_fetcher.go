@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/internal/httpidentity"
@@ -84,6 +85,12 @@ func (f *httpFetcher) Fetch(ctx context.Context, method, target string, headers 
 	}
 	httpidentity.Apply(req)
 	for k, v := range headers {
+		// net/http 忽略 Header 里的 Host，必须写 req.Host 才真正改虚拟主机——
+		// origin-ip-discovery 带原始 Host 头直连候选源站 IP 正依赖这一点。
+		if strings.EqualFold(k, "Host") {
+			req.Host = v
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	start := time.Now()
