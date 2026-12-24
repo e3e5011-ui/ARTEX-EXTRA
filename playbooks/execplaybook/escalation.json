@@ -1,0 +1,53 @@
+{
+  "format_version": 1,
+  "note": "升级门谓词表(escalation predicates)：RuleWorker 跑完一张确定性剧本后按序求值，第一条命中的规则决定裁决。verdict=escalate → 把意图翻到 lane=\"ai\" 并唤醒规划者；全部不命中 → 该意图以 0 token 就地收口。字段取自 playbooks.Signals 加上本次执行的写回计数(facts_written/assets_written/issues/exhausted)。改这张表不需要改代码。",
+  "confidence_band": { "low": 0.35, "high": 0.75 },
+  "rules": [
+    {
+      "id": "cve-with-poc",
+      "when": [{ "field": "cve_with_poc", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "指纹匹配到带 PoC 的候选 CVE：是否真的可触发必须由 AI 实际验证，版本比对不算已确认"
+    },
+    {
+      "id": "injectable-sink",
+      "when": [{ "field": "injectable_sink", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "发现可注入面(DOM sink / 过宽 CORS)：数据是否可控、能否成链需要判断"
+    },
+    {
+      "id": "auth-surface-or-secret",
+      "when": [{ "field": "secrets_found", "op": "gte", "value": 1 }],
+      "verdict": "escalate",
+      "reason": "发现疑似硬编码密钥/令牌：凭据能否实际使用、影响面多大需要 AI 接手(task 7 里 muse admin-secret 的成链正属此类)"
+    },
+    {
+      "id": "unknown-service-banner",
+      "when": [{ "field": "unknown_banner", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "服务 banner 非标准/未知(自研或小众面板，如 Nezha 探针)：确定性规则没有它的先验，交给 AI 解读"
+    },
+    {
+      "id": "conflicting-tools",
+      "when": [{ "field": "conflicting_tools", "op": "is_true" }],
+      "verdict": "escalate",
+      "reason": "不同探测结论互相矛盾：需要裁定哪一个是假阳性"
+    },
+    {
+      "id": "confidence-on-boundary",
+      "when": [
+        { "field": "confidence", "op": "gte", "value": 0.35 },
+        { "field": "confidence", "op": "lte", "value": 0.75 },
+        { "field": "facts_written", "op": "gte", "value": 1 }
+      ],
+      "verdict": "escalate",
+      "reason": "剧本跑完但置信度落在边界带：结论既不能确认也不能排除"
+    },
+    {
+      "id": "disclosure-hits",
+      "when": [{ "field": "disclosure_hits", "op": "gte", "value": 1 }],
+      "verdict": "escalate",
+      "reason": "命中可访问的敏感路径/配置缺陷：泄露内容的价值与后续利用需要判断"
+    }
+  ]
+}

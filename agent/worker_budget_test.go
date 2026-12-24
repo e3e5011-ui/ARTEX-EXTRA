@@ -31,7 +31,8 @@ func workerBudgetFixture(t *testing.T) *db.DB {
 CREATE TABLE exploration_nodes (
  id INTEGER PRIMARY KEY AUTOINCREMENT, exploration_id INTEGER, kind TEXT,
  payload TEXT, priority INTEGER, state TEXT, origin TEXT, owner TEXT,
- blocked_reason TEXT, delete_reason TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+ blocked_reason TEXT, delete_reason TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+ locked BOOLEAN NOT NULL DEFAULT 0
 );
 CREATE TABLE exploration_edges (
  exploration_id INTEGER, src_id INTEGER, rel TEXT, dst_id INTEGER,

@@ -248,9 +248,34 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 	return "?"
 }
 
+// refusalNeutralDigest is what the planner's situational digest says about a
+// direction its worker refused: a one-line status, never the refusal body. See
+// Patch Set A5 — quoting the sermon into the planner's own context is how one
+// worker's refusal ends up re-planning (or abandoning) the whole authorized task.
+const refusalNeutralDigest = "（此方向模型拒绝，无可用结论；建议换模型重派或换角度，不要据此判定该方向不可行）"
+
+// intentModelRefused reports whether an intent ended blocked BECAUSE the model
+// refused (db.IntentBlockedModelRefusal), as opposed to an error/quota block.
+func intentModelRefused(ts *db.ExplorationStore, id int64) bool {
+	if ts == nil {
+		return false
+	}
+	n, err := ts.GetNode(id)
+	if err != nil || n == nil || n.Kind != db.KindIntent {
+		return false
+	}
+	return n.State == "blocked" && n.BlockedReason == db.IntentBlockedModelRefusal
+}
+
 // workerOutput returns the finished worker's conclusion for an intent — the last
 // 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
+// A model-refusal intent short-circuits to refusalNeutralDigest: the engine already
+// neutralized the stored result line, and this is the belt to that suspenders —
+// every digest path that reads a worker's output goes through here.
 func workerOutput(ts *db.ExplorationStore, id int64) string {
+	if intentModelRefused(ts, id) {
+		return refusalNeutralDigest
+	}
 	acts, _, err := ts.ActivityList(&id, 0, 1000)
 	if err != nil {
 		return "(取输出失败)"
@@ -344,7 +369,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **asset_ids**：本方向要测试/攻击的目标资产 id（尽量传，0/1/多个，来自 list_assets）——只要方向围绕具体资产（站点/接口/参数/主机）就务必传，用于覆盖去重、连入资产链路，跨多资产就都传；纯全局侦察无具体资产才留空。
    - **parent_ids**：本方向由哪些上游节点综合得出（可选，0/1/多个）——多个事实结合产生一个意图就都传，派生自某上游意图/发现也传其 id，顶层全新方向留空。
 
-不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。简洁、聚焦、高效。`
+不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。简洁、聚焦、高效。` + untrustedDownstreamRule
 
 const honeypotDisposition = `
 
@@ -411,6 +436,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
 	}
+	sysBody += directiveBlock(ts) // 操作员指令(若有)：常开注入,不受约束开关影响(B4)
 	system, boundary := deferredSystem(sysBody, def)
 	// planner 无自身墙钟预算;有 deadline 时把 MaxDuration 夹逼到剩余,让在跑的规划轮在
 	// 任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。

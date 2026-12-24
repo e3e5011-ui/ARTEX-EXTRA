@@ -182,6 +182,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     owner          TEXT,
     blocked_reason TEXT,
     delete_reason  TEXT,
+    locked         BOOLEAN NOT NULL DEFAULT false,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at   TIMESTAMPTZ,
@@ -202,6 +203,10 @@ ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS delete_reason TEXT;
 -- cold-digest (§2.3/§5.3): content_version bumps on any change that could alter a
 -- digest body (summary/state/confidence); cold_since_round stamps the planner round
 -- a node most recently went from "has a live downstream branch" to none (NULL = hot).
+-- 操作员直控(operator direct control): locked=true 表示该节点由人类操作员直接创建/修改,
+-- 是 agent 不可推翻的 ground truth —— agent 侧工具(add_intent 的删除/取消路径、
+-- record_fact 覆盖、planner 的任何节点改写)必须拒绝改动或删除它。默认 false(机器节点)。
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS locked BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS content_version  INT    NOT NULL DEFAULT 0;
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS cold_since_round BIGINT;
 -- ck_node_kind: existing installs predate the 'digest' kind — recreate to allow it.
@@ -299,6 +304,21 @@ CREATE TABLE IF NOT EXISTS task_constraints (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_task_constraints_exp ON task_constraints(exploration_id);
+
+-- task_directives: operator steering notes (Patch Set B4). 与 task_constraints 是两件事:
+-- 约束是 allow/deny 的【边界】(改了不唤醒 planner,下轮自然读库);指令是【正向要求】
+-- ("重点打认证绕过"、"遇到模型拒绝就换模型重派"),每轮都注入 planner/worker 系统提示,
+-- 且新增/修改即唤醒 planner,让重规划立刻从被纠正的状态开始。
+CREATE TABLE IF NOT EXISTS task_directives (
+    id             BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    text           TEXT NOT NULL,
+    active         BOOLEAN NOT NULL DEFAULT true,
+    origin         TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_directives_exp ON task_directives(exploration_id);
 
 CREATE TABLE IF NOT EXISTS activity (
     id                 BIGSERIAL PRIMARY KEY,

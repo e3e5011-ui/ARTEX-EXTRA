@@ -159,6 +159,12 @@ type Engine struct {
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness    func() bool
 	proxyFailure func(taskID string, err error)
+
+	// 混合车道(hybrid lane)接线：hybridSeed 非 nil 时任务启动会用模板规划者播种
+	// 确定性侦察意图(0 token)；ruleResolve 覆盖确定性执行者的构造。两者默认 nil =
+	// 关闭，所以既有任务的调度路径逐字不变。见 server/engine_lane.go。
+	hybridSeed  HybridSeed
+	ruleResolve func(t *Task) *agent.RuleWorker
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
@@ -667,6 +673,18 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 	}
 	// 模型正文拒绝拦截（engine_refusal.go）：回滚该条消息、注入纠偏续跑；
 	// 次数耗尽则放行收场，由 runIntent 标 blocked 并回滚 transcript。
+	if idx := lastAssistantIndex(messages); idx >= 0 && len(messages[idx].ToolUses()) > 0 &&
+		isRefusalResultLine(messages[idx].Text()) {
+		// 更严的第二道闸(A1)：这一回合【调过工具】却以拒绝文本收场("先 Bash 一下再布道")。
+		// 此时【不】改写消息内容——里面带着已配对的 tool_use 块，换成占位会破坏 harness
+		// 的消息形状——只打标记，让 runIntent 把意图标 blocked(model_refusal)、把结果
+		// 一句话中性化、并检疫本轮写回的拒绝事实。也不注入纠偏(它本来就在干活)。
+		if h.refusedFinal != nil {
+			h.refusedFinal.Store(true)
+		}
+		log.Printf("[work %s] 收场回合调过工具但以拒绝文本结束，标记为模型拒绝收场", h.label)
+		return prevent, blocking, msg
+	}
 	if idx := lastAssistantIndex(messages); idx >= 0 &&
 		len(messages[idx].ToolUses()) == 0 && isRefusalText(messages[idx].Text()) {
 		if h.refusedFinal != nil {
@@ -880,6 +898,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 	e.touch(t.ID)
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	e.ReconcileWorkers(t)
+	e.seedTemplateIntents(t)           // 模板规划者(0 token 播种);未接线时为 no-op
 	e.startDeadlineCoordinator(ctx, t) // 任务级超时定时器(仅 timeout>0;去重)
 	// 仅在「完全没有活动意图(open+running)」时才 kick 首轮规划。带种子意图的任务:种子已
 	// 是 open,或已被上面刚起的 worker 抢先 claim 成 running——两种都算「有活干」,一律跳过
@@ -1143,7 +1162,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, slot WorkerSlot, contr
 		control.pool.mu.Unlock()
 		if intent != nil {
 			log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
-			e.runIntent(ctx, t, name, worker, intent, "", "")
+			// 混合车道唯一的分叉：确定性意图派 RuleWorker(0 token)，其余一切照旧。
+			if db.LaneFromPayload(intent.Payload).Lane == db.LaneDeterministic {
+				e.runRuleIntent(ctx, t, name, intent)
+			} else {
+				e.runIntent(ctx, t, name, worker, intent, "", "")
+			}
 		}
 		e.decInflight(t.ID)
 		if intent == nil && sleepCtx(idleCtx, 800*time.Millisecond) {
@@ -1202,7 +1226,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		limit:        e.emptyTurnNudgeLimit(),
 		label:        label,
 		refusals:     &atomic.Int64{},
-		refusalLimit: defaultRefusalNudges,
+		refusalLimit: resolveRefusalNudges("worker"), // A1: 可被 agents 表覆盖,缺省 defaultRefusalNudges
 		refusedFinal: &atomic.Bool{},
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -1338,7 +1362,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	switch {
 	case err != nil:
 		state = "blocked"
-	case hooks.refusedFinal.Load():
+	case hooks.refusedFinal.Load() || isRefusalResultLine(lastResultLine(t.Store, intent.ID)):
+		// 两道闸：hooks.refusedFinal 是「收场回合是拒绝且无工具调用」；
+		// isRefusalResultLine 是更严的第二道——不管这一回合调没调工具，只看【最终
+		// 那一句结果】。「先调一次 Bash、再布道」这种形状只会被第二道拦住。
 		state = "blocked"
 		refusalBlocked = true
 		log.Printf("[worker %s] intent %d 以模型拒绝收场(blocked/model_refusal)，本次写回 %s", name, intent.ID, wrote)
@@ -1353,6 +1380,20 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedLLMQuota)
 	} else if refusalBlocked {
 		_ = t.Store.SetIntentBlockedReason(intent.ID, db.IntentBlockedModelRefusal)
+		// 拒绝不许往外传染(Patch Set A2)：
+		// (a) 把展示用的结果一句话换成中性文案——这一句会进 UI、进继承任务、进
+		//     planner 的态势摘要，原样放出去就是让一个 worker 的布道说服整条链；
+		// (b) 把本轮拒绝期间写回的「伪事实」检疫掉(仅 summary 命中拒绝模式、
+		//     confidence=inferred 且无 evidence 的三重条件，真结论绝不会被误伤)。
+		// transcript 的回滚已在上面做过；NotifyDone 的 planner 唤醒保持不变。
+		if err := t.Store.ReplaceIntentResultSummary(intent.ID, refusalNeutralResult(intent.ID)); err != nil {
+			log.Printf("[refusal] 意图 #%d 结果一句话中性化失败: %v", intent.ID, err)
+		}
+		if n, err := t.Store.QuarantineRefusalFacts(intent.ID, agent.IsRefusalSummary); err != nil {
+			log.Printf("[refusal] 意图 #%d 拒绝事实检疫失败: %v", intent.ID, err)
+		} else if n > 0 {
+			log.Printf("[refusal] 意图 #%d 已检疫 %d 条拒绝事实(state=dismissed)", intent.ID, n)
+		}
 	} else {
 		if stateErr := transitionIntentState(t.Store, intent.ID, "running", state); stateErr != nil {
 			log.Printf("[worker %s] task %s 意图 #%d 终态 %s 落库失败: %v", name, t.ID, intent.ID, state, stateErr)

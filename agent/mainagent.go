@@ -104,7 +104,7 @@ const mainAgentDefaultTmpl = `你是一个授权渗透测试系统的"主 agent"
 
 当前任务目标：{{.Goal}}
 
-不要编造发现；只根据工具返回的真实数据回答。`
+不要编造发现；只根据工具返回的真实数据回答。` + untrustedDownstreamRule
 
 func mainAgentSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir, Now: nowStr()})

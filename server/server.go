@@ -283,6 +283,20 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			}
 			return a.WrapupMaxTurns, true
 		}
+		// Wire the refusal-nudge budget override (Patch Set A1). Keyed per agent so a
+		// future per-agent column can replace the global setting without touching the
+		// agent package: "refusal_nudges_<key>" first, then the global
+		// "refusal_nudges". Unset / ≤0 → the built-in default (agent.DefaultRefusalNudges).
+		setRefusalNudgesOverride(func(key string) (int, bool) {
+			for _, k := range []string{settingRefusalNudges + "_" + key, settingRefusalNudges} {
+				if v, ok, err := m.pg.GetSetting(k); err == nil && ok {
+					if n, convErr := strconv.Atoi(strings.TrimSpace(v)); convErr == nil && n > 0 {
+						return n, true
+					}
+				}
+			}
+			return 0, false
+		})
 		// Wire DB-stored TASK-TIMEOUT wrap-up prompt/turns (worker/planner). Empty/0 → default.
 		agent.WrapupTaskTimeoutOverride = func(key string) (string, bool) {
 			a, err := m.pg.GetAgentByKey(key)
@@ -967,6 +981,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/resume", s.resumeTask)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
+	// 操作员直控(权限高于主 agent 对话):改写意图方向 / 直投意图 / 改删事实 / 常开指令 /
+	// 重跑前的上下文外科手术。见 server/operator_api.go、server/directives_api.go。
+	mux.HandleFunc("PATCH /api/tasks/{id}/intents/{iid}", s.editIntent)                    // 意图管理:改写意图方向(唤醒 planner + 复活任务)
+	mux.HandleFunc("POST /api/tasks/{id}/intents", s.addOperatorIntent)                    // 意图管理:操作员直投意图(origin=operator,locked)
+	mux.HandleFunc("PATCH /api/tasks/{id}/facts/{fid}", s.editFact)                        // 探索图:改写/复活/检疫一条事实
+	mux.HandleFunc("DELETE /api/tasks/{id}/facts/{fid}", s.deleteFact)                     // 探索图:硬删一条事实(级联边/锚点)
+	mux.HandleFunc("GET /api/tasks/{id}/directives", s.listDirectives)                     // 指令管理:列出本任务操作员指令
+	mux.HandleFunc("POST /api/tasks/{id}/directives", s.addDirective)                      // 指令管理:新增指令(唤醒 planner)
+	mux.HandleFunc("PATCH /api/tasks/{id}/directives/{did}", s.editDirective)              // 指令管理:修改指令(唤醒 planner)
+	mux.HandleFunc("DELETE /api/tasks/{id}/directives/{did}", s.deleteDirective)           // 指令管理:删除指令
+	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/context/trim", s.trimIntentContext) // 上下文外科手术:重跑前修剪 transcript
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // 重跑单条 blocked/exhausted/stopped 意图
@@ -3172,6 +3197,23 @@ func inheritedIntentResult(state string) bool {
 	}
 }
 
+// inheritedIntentResultNode is the node-level form of inheritedIntentResult with
+// the model-refusal exclusion (Patch Set A5): an intent whose worker ended on a
+// refusal carries no usable result, only a sermon, so it must not be inherited into
+// THIS task's situational view at all — not as a result line, not as a graph node a
+// digest can quote. Its own task keeps it (with the neutralized one-liner) for the
+// operator; what stops here is the cross-task propagation.
+func inheritedIntentResultNode(node *db.Node) bool {
+	if node == nil {
+		return false
+	}
+	if node.Kind == db.KindIntent && node.State == "blocked" &&
+		node.BlockedReason == db.IntentBlockedModelRefusal {
+		return false
+	}
+	return inheritedIntentResult(node.State)
+}
+
 // inheritedGraphSnapshot exposes immutable source-task history without leaking
 // work that is still open or running. Edges are filtered with the nodes so the
 // response cannot contain dangling ids that reveal hidden live intent topology.
@@ -3179,7 +3221,7 @@ func inheritedGraphSnapshot(nodes []*db.Node, edges []db.Edge, sourceTaskID int6
 	visible := make(map[int64]struct{}, len(nodes))
 	filteredNodes := make([]*db.Node, 0, len(nodes))
 	for _, node := range nodes {
-		if node == nil || (node.Kind == db.KindIntent && !inheritedIntentResult(node.State)) {
+		if node == nil || (node.Kind == db.KindIntent && !inheritedIntentResultNode(node)) {
 			continue
 		}
 		node.SourceTaskID = sourceTaskID

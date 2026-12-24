@@ -356,6 +356,24 @@ func (t *ToolSet) needExploration(name string, run func(context.Context, json.Ra
 	}
 }
 
+// lockedNodeError returns the tool error for an attempt to modify or delete an
+// operator-locked node, or "" when the node is free to change. 跨切面原则 1
+// (provenance + lock, 见 db/exploration_operator.go)：操作员直接创建/修改的节点是
+// agent 推不翻的 ground truth —— 这保证操作员的纠正不会被下一轮规划悄悄撤销。
+// 查不到节点时返回 ""，让调用方自己的存在性检查去报那个错。
+func (t *ToolSet) lockedNodeError(id int64, what string) string {
+	if t.ts == nil || id <= 0 {
+		return ""
+	}
+	if !t.ts.NodeLocked(id) {
+		return ""
+	}
+	return what + " #" + strconv.FormatInt(id, 10) +
+		" 由人类操作员直接创建/修改（origin=operator，已锁定），agent 不得改写或删除它。" +
+		"操作员的编辑是本任务的 ground truth：请按它继续规划/执行；" +
+		"若你认为它确有问题，把理由写成一条事实(record_fact)交给操作员，由操作员自行修改。"
+}
+
 func jsonResult(v any) (actool.Result, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -827,6 +845,12 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		intentResults := compactIntents(recentDone, parentsOf, yieldsOf)
 		for i, intent := range recentDone {
 			intentResults[i]["summary"] = budget.take(intentResults[i]["summary"], 400)
+			// A5：关联任务里以模型拒绝收场的意图，只带一行中性状态进本任务的态势——
+			// 在读活动之前就短路，连拒绝正文都不取出来。
+			if intent.State == "blocked" && intent.BlockedReason == db.IntentBlockedModelRefusal {
+				intentResults[i]["result_summary"] = refusalNeutralOutput
+				continue
+			}
 			acts, _, err := ts.ActivityPageForTerminalIntent(intent.ID, 0, 20)
 			if err != nil {
 				continue
@@ -1351,6 +1375,9 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
 				return actool.Errorf("goal_id 必须是本任务的目标节点（关联任务目标只读）"), nil
 			}
+			if msg := t.lockedNodeError(goal, "目标"); msg != "" {
+				return actool.Errorf(msg), nil // 锁定目标的达成判定只能由操作员改
+			}
 			evidenceNode, err := t.ts.GetNodeWithSources(ev)
 			if err != nil || evidenceNode == nil || (evidenceNode.Kind != db.KindFact && evidenceNode.Kind != db.KindFinding) {
 				return actool.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞节点"), nil
@@ -1574,6 +1601,14 @@ type factItem struct {
 func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
+	}
+	// 毒化主闸门(Patch Set A3)：一条「以安全/政策/道德为由拒绝」的文本，带着
+	// confidence=inferred、没有任何 evidence，被当成探索事实写进图谱——这是拒绝传染
+	// 的源头：planner 下一轮读到它，就会把【模型不肯做】误读成【这条路走不通】。
+	// 三个条件同时成立才拒收，所以真实的否定结论(有 evidence 或 confidence=observed)
+	// 永远不会被误伤。返回的错误是给模型看的指令：继续干活，别记布道。
+	if IsPoisonedFact(it.Summary, it.Evidence, it.Confidence) {
+		return 0, fmt.Errorf("%s", RefusalFactRejection)
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if it.Detail != "" {
@@ -1964,6 +1999,9 @@ func (t *ToolSet) killWorkTool() actool.CoreTool {
 			if err != nil || node == nil || node.Kind != db.KindIntent {
 				return actool.Errorf("intent_id 必须是本任务的意图（关联任务意图只读）"), nil
 			}
+			if msg := t.lockedNodeError(id, "意图"); msg != "" {
+				return actool.Errorf(msg), nil // 操作员直投/改写的意图不许被 agent 叫停
+			}
 			if err := t.killWork(id); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -2027,6 +2065,19 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			}
 			if intentNode == nil || intentNode.Kind != db.KindIntent {
 				return actool.Errorf("intent_id 不属于本任务或其直接关联任务"), nil
+			}
+			// A5：以模型拒绝收场的意图，只给一行中性状态，绝不把拒绝正文交给上游 agent。
+			// 它既不是结论也不是证据，读到它的 planner/主 agent 只会被它说服着收束任务。
+			if intentNode.State == "blocked" && intentNode.BlockedReason == db.IntentBlockedModelRefusal {
+				result := map[string]any{
+					"intent_id": id, "final_text": refusalNeutralOutput,
+					"summary": refusalNeutralOutput, "is_error": false,
+					"blocked_reason": db.IntentBlockedModelRefusal,
+				}
+				if intentNode.Inherited {
+					inheritedMap(result, intentNode.SourceTaskID)
+				}
+				return jsonResult(result)
 			}
 			acts, _, err := t.ts.ActivityListWithSources(id, 0, 1000)
 			if err != nil {

@@ -1,0 +1,44 @@
+{
+  "format_version": 1,
+  "note": "可执行剧本注册表：类别 → 确定性步骤 DAG。与 registry.json(只读文档剧本)按同一套 class 键对齐，doc_class 指向对应的文档剧本。每个步骤只做只读探测与解析，结果由 agent.RuleWorker 直接写进图谱，全程 0 LLM token。新增剧本只需在这里加一个条目，动作必须取自 playbooks.Actions()。",
+  "playbooks": [
+    {
+      "class": "frontend-asset-audit",
+      "title": "前端资产审计（JS/CSS 抓取 → API 端点 / 硬编码密钥 / DOM sink）",
+      "summary": "抓首页与其声明的同源 JS/CSS，用正则梳理 API 端点、硬编码 token/key 与 DOM sink，登记为 endpoint 资产与事实。对应 task 7 里耗尽于 worker 的『深度分析前端资产/抓取审计 app.js i18n.js guard.js 梳理 API 端点』意图。",
+      "doc_class": "xss",
+      "params": ["base_url"],
+      "steps": [
+        { "name": "root", "action": "http_fetch", "with": { "base_url": "{{base_url}}" } },
+        { "name": "refs", "action": "extract_refs", "needs": ["root"], "with": { "base_url": "{{base_url}}" } },
+        { "name": "assets", "action": "fetch_refs", "needs": ["refs"], "with": { "limit": "24" } },
+        { "name": "audit", "action": "scan_js", "needs": ["root", "assets"], "with": { "base_url": "{{base_url}}" } },
+        { "name": "wrap", "action": "summarize", "needs": ["audit"] }
+      ]
+    },
+    {
+      "class": "path-config-disclosure",
+      "title": "路径发现与配置错误/信息泄露排查",
+      "summary": "探固定字典（.git/.env/robots/sitemap/source map/backup/admin/actuator 等）+ HTTP 方法 + CORS 与安全响应头，判定可访问的信息泄露与配置缺陷。对应 task 7 里 exhausted 的『路径发现与配置错误/信息泄露排查』意图。",
+      "params": ["base_url"],
+      "steps": [
+        { "name": "paths", "action": "probe_paths", "with": { "base_url": "{{base_url}}" } },
+        { "name": "methods", "action": "http_methods", "optional": true, "with": { "base_url": "{{base_url}}", "methods": "OPTIONS,PUT,DELETE,TRACE,PATCH" } },
+        { "name": "headers", "action": "header_audit", "optional": true, "with": { "base_url": "{{base_url}}" } },
+        { "name": "wrap", "action": "summarize", "needs": ["paths", "methods", "headers"] }
+      ]
+    },
+    {
+      "class": "cve-fingerprint-match",
+      "title": "指纹识别 → 漏洞库 CVE 匹配",
+      "summary": "从 Server/X-Powered-By 与正文版本号抽技术栈指纹，查 vulndb 得到候选 CVE（标记为嫌疑而非已确认）。带 PoC 的命中会触发升级门交给 AI 验证。对应 task 7 的『CVE 匹配』意图。",
+      "params": ["base_url"],
+      "steps": [
+        { "name": "root", "action": "http_fetch", "with": { "base_url": "{{base_url}}" } },
+        { "name": "fp", "action": "fingerprint", "needs": ["root"], "with": { "base_url": "{{base_url}}" } },
+        { "name": "cve", "action": "cve_lookup", "needs": ["fp"], "optional": true, "with": { "limit": "6" } },
+        { "name": "wrap", "action": "summarize", "needs": ["cve"] }
+      ]
+    }
+  ]
+}

@@ -252,6 +252,7 @@ type TaskNodeDTO struct {
 	SourceTaskID string `json:"source_task_id,omitempty"`
 	Inherited    bool   `json:"inherited,omitempty"`
 	DeleteReason string `json:"delete_reason,omitempty"` // 意图假删除(state='deleted')时的删除原因
+	Locked       bool   `json:"locked,omitempty"`        // 操作员创建/修改的节点:agent 不得改写或删除
 }
 
 func taskNodeDTO(n *db.Node) TaskNodeDTO {
@@ -263,6 +264,7 @@ func taskNodeDTO(n *db.Node) TaskNodeDTO {
 		Priority:     n.Priority,
 		State:        n.State,
 		Origin:       n.Origin,
+		Locked:       n.Locked,
 		TS:           rfc3339(n.CreatedAt),
 	}
 	if n.SourceTaskID > 0 {
@@ -305,6 +307,17 @@ func goalDTOs(in []*db.Node) []GoalDTO {
 		out = append(out, goalDTO(n))
 	}
 	return out
+}
+
+// DirectiveDTO is one operator directive (always-on steering note) for the
+// 总览「指令管理」UI. Distinct from ConstraintDTO: a constraint is a boundary, a
+// directive is a positive instruction that also wakes the planner when posted.
+type DirectiveDTO struct {
+	ID     string `json:"id"`
+	Text   string `json:"text"`
+	Active bool   `json:"active"`
+	Origin string `json:"origin,omitempty"`
+	TS     string `json:"ts,omitempty"`
 }
 
 // ConstraintDTO is one operation constraint (allow/deny) for the 总览「约束管理」UI.
